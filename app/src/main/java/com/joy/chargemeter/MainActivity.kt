@@ -1,686 +1,637 @@
-package com.joy.chargemeter
+package com.joy.linkbox
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.BatteryManager
-import android.os.Build
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.CancellationSignal
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.util.Locale
-import kotlin.math.abs
 
 class MainActivity : Activity() {
 
-    private lateinit var tvBigMa: TextView
-    private lateinit var tvWatt: TextView
-    private lateinit var tvEta: TextView
-    private lateinit var tvQualityBadge: TextView
-    private lateinit var graphView: SparkGraphView
-    private lateinit var tvPeakAvg: TextView
+    private lateinit var mainContainer: LinearLayout
+    private lateinit var lockOverlay: LinearLayout
+    private lateinit var etPinInput: EditText
+    private lateinit var btnUseFingerprint: Button
 
-    private lateinit var btnStopAlarmBanner: Button
+    private lateinit var etSearch: EditText
+    private lateinit var filterRow: LinearLayout
+    private lateinit var listContainer: LinearLayout
+    private lateinit var tvCount: TextView
+    private lateinit var btnLockStatus: Button
 
-    private lateinit var tvLevel: TextView
-    private lateinit var tvTemp: TextView
-    private lateinit var tvPlug: TextView
-    private lateinit var tvVolt: TextView
-    private lateinit var tvDrainRate: TextView
-    private lateinit var tvCapacityHealth: TextView
-    private lateinit var tvHealthStatus: TextView
 
-    private lateinit var btnChargeAlarmToggle: Button
-    private lateinit var limitButtons: List<Button>
-    private lateinit var btnTempAlarmToggle: Button
-    private lateinit var tempButtons: List<Button>
-    private lateinit var btnLiveNotifToggle: Button
-    private lateinit var btnAutoStopUnplug: Button
+    private var isLightTheme = false
+    private fun cPage() = if (isLightTheme) "#F8FAFC" else "#0B1320"
+    private fun cCard() = if (isLightTheme) "#FFFFFF" else "#131E30"
+    private fun cSub() = if (isLightTheme) "#F1F5F9" else "#0F172A"
+    private fun cStroke() = if (isLightTheme) "#CBD5E1" else "#24324A"
+    private fun cText() = if (isLightTheme) "#0F172A" else "#F8FAFC"
+    private fun cSubText() = if (isLightTheme) "#475569" else "#94A3B8"
+    private fun cBody() = if (isLightTheme) "#334155" else "#CBD5E1"
+    private fun cAccent() = if (isLightTheme) "#0284C7" else "#38BDF8"
+    private fun cUrl() = if (isLightTheme) "#2563EB" else "#60A5FA"
+    private fun cChipBg() = if (isLightTheme) "#E2E8F0" else "#1E293B"
+    private fun cChipTxt() = if (isLightTheme) "#1E293B" else "#E2E8F0"
+    private fun cPinTxt() = if (isLightTheme) "#B45309" else "#FBBF24"
+    private fun cGreenTxt() = if (isLightTheme) "#059669" else "#34D399"
+    private fun cRedSoft() = if (isLightTheme) "#FEE2E2" else "#450A0A"
+    private fun cRedTxt() = if (isLightTheme) "#DC2626" else "#FCA5A5"
 
-    private lateinit var btnBenchmark: Button
-    private lateinit var tvBenchStatus: TextView
-    private lateinit var benchListContainer: LinearLayout
-
-    private lateinit var sessionListContainer: LinearLayout
-
-    private val historyMa = ArrayList<Float>()
-    private val recentChargeWindow = ArrayList<Int>()
-    private val recentDischargeWindow = ArrayList<Int>()
-
-    private var peakChargeMa = 0
-    private var minChargeMa = Int.MAX_VALUE
-    private var sumMa = 0L
-    private var sampleCount = 0
-
-    private var disStartPct = -1
-    private var disStartTime = 0L
-
-    private var benchRunning = false
-    private var benchSecLeft = 0
-    private val benchMaSamples = ArrayList<Int>()
-    private val benchWattSamples = ArrayList<Float>()
-    private val benchVoltSamples = ArrayList<Int>()
-
-    private val handler = Handler(Looper.getMainLooper())
-
-    private val tickTask = object : Runnable {
-        override fun run() {
-            readAndUpdate()
-            handler.postDelayed(this, 1000L)
-        }
+    private fun toggleTheme() {
+        getSharedPreferences("theme_prefs", Context.MODE_PRIVATE).edit().putBoolean("is_light", !isLightTheme).apply()
+        recreate()
     }
 
-    private val batteryReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            readAndUpdate(intent)
-        }
-    }
+    private var activeFilter = "সব"
+    private var searchQuery = ""
+    private var isUnlocked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        isLightTheme = getSharedPreferences("theme_prefs", Context.MODE_PRIVATE).getBoolean("is_light", false)
+        setTheme(if (isLightTheme) android.R.style.Theme_DeviceDefault_Light_NoActionBar else android.R.style.Theme_DeviceDefault_NoActionBar)
         super.onCreate(savedInstanceState)
         buildUi()
-        refreshControlStyles()
-        renderBenchmarks()
-        renderSessions()
-        ChargeMonitorService.sync(this)
+        isUnlocked = !LinkStore.isLockEnabled(this)
+        updateLockVisibility()
+        if (!isUnlocked && LinkStore.isBiometricEnabled(this)) {
+            promptFingerprint()
+        }
+        renderList()
     }
 
     override fun onResume() {
         super.onResume()
-        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(batteryReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(batteryReceiver, filter)
-        }
-        handler.post(tickTask)
-        refreshControlStyles()
-        renderSessions()
+        updateLockStatusButton()
+        renderList()
     }
 
-    override fun onPause() {
-        handler.removeCallbacks(tickTask)
+    override fun onStop() {
+        super.onStop()
+        if (LinkStore.isLockEnabled(this)) {
+            isUnlocked = false
+            updateLockVisibility()
+        }
+    }
+
+    private fun updateLockVisibility() {
+        if (LinkStore.isLockEnabled(this) && !isUnlocked) {
+            mainContainer.visibility = View.GONE
+            lockOverlay.visibility = View.VISIBLE
+            etPinInput.setText("")
+            btnUseFingerprint.visibility = if (LinkStore.isBiometricEnabled(this) && canUseBiometric()) View.VISIBLE else View.GONE
+        } else {
+            lockOverlay.visibility = View.GONE
+            mainContainer.visibility = View.VISIBLE
+        }
+    }
+
+    private fun canUseBiometric(): Boolean {
+        return try {
+            val bm = getSystemService(BiometricManager::class.java)
+            bm?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun promptFingerprint() {
+        if (!canUseBiometric()) return
         try {
-            unregisterReceiver(batteryReceiver)
+            val cancel = CancellationSignal()
+            val prompt = BiometricPrompt.Builder(this)
+                .setTitle("LinkBox আনলক")
+                .setSubtitle("আপনার ফিঙ্গারপ্রিন্ট দিয়ে প্রবেশ করুন")
+                .setNegativeButton("পিন ব্যবহার করুন", mainExecutor) { _, _ -> }
+                .build()
+
+            prompt.authenticate(cancel, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    runOnUiThread {
+                        isUnlocked = true
+                        updateLockVisibility()
+                    }
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    // User can enter PIN directly
+                }
+            })
         } catch (_: Exception) {
         }
-        super.onPause()
     }
 
-    private fun ensureNotifPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
-        }
+    private fun updateLockStatusButton() {
+        val locked = LinkStore.isLockEnabled(this)
+        btnLockStatus.text = if (locked) "🔒 লক চালু" else "🔓 সিকিউরিটি"
+        btnLockStatus.background = roundBg(if (locked) "#059669" else cChipBg(), 10, if (locked) "#34D399" else cStroke())
+        btnLockStatus.setTextColor(Color.parseColor(if (locked) "#FFFFFF" else cText()))
     }
 
-    private fun readAndUpdate(stickyIntent: Intent? = null) {
-        val intent = stickyIntent ?: registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
-        val snap = BatteryStore.readSnapshot(this, intent)
-
-        btnStopAlarmBanner.visibility = if (ChargeMonitorService.isAlarmRinging) View.VISIBLE else View.GONE
-
-        if (snap.isCharging) {
-            recentDischargeWindow.clear()
-            if (snap.ma > 0) {
-                recentChargeWindow.add(snap.ma)
-                if (recentChargeWindow.size > 15) recentChargeWindow.removeAt(0)
-                if (snap.ma > peakChargeMa) peakChargeMa = snap.ma
-                if (snap.ma < minChargeMa) minChargeMa = snap.ma
-            }
-        } else {
-            recentChargeWindow.clear()
-            if (snap.ma < 0) {
-                recentDischargeWindow.add(snap.ma)
-                if (recentDischargeWindow.size > 20) recentDischargeWindow.removeAt(0)
-            }
-        }
-
-        if (snap.ma != 0) {
-            sumMa += snap.ma
-            sampleCount++
-        }
-        val avgSessionMa = if (sampleCount > 0) (sumMa / sampleCount).toInt() else snap.ma
-        val smoothModeMa = if (snap.isCharging) {
-            if (recentChargeWindow.isNotEmpty()) recentChargeWindow.average().toInt() else snap.ma
-        } else {
-            if (recentDischargeWindow.isNotEmpty()) recentDischargeWindow.average().toInt() else snap.ma
-        }
-
-        historyMa.add(snap.ma.toFloat())
-        if (historyMa.size > 45) historyMa.removeAt(0)
-        graphView.setData(historyMa, snap.isCharging)
-
-        val sign = if (snap.ma > 0) "+" else ""
-        tvBigMa.text = "$sign${snap.ma} mA"
-        tvBigMa.setTextColor(
-            Color.parseColor(
-                when {
-                    snap.status == BatteryManager.BATTERY_STATUS_FULL -> "#34D399"
-                    snap.isCharging && snap.ma >= 1500 -> "#34D399"
-                    snap.isCharging && snap.ma >= 600 -> "#FBBF24"
-                    snap.isCharging -> "#FB923C"
-                    else -> "#F87171"
+    private fun renderFilters() {
+        filterRow.removeAllViews()
+        val filters = listOf("সব", "পিন করা") + LinkStore.DEFAULT_TAGS + listOf("আর্কাইভ")
+        for (f in filters) {
+            val active = f == activeFilter
+            val b = Button(this).apply {
+                text = f
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.parseColor(if (active) "#FFFFFF" else cSubText()))
+                background = roundBg(if (active) "#0284C7" else cCard(), 10, if (active) "#38BDF8" else cStroke())
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener {
+                    activeFilter = f
+                    renderFilters()
+                    renderList()
                 }
-            )
+            }
+            filterRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        }
+    }
+
+    private fun renderList() {
+        listContainer.removeAllViews()
+        val all = LinkStore.getAll(this)
+
+        val filtered = all.filter { item ->
+            val matchFilter = when (activeFilter) {
+                "সব" -> !item.archived
+                "পিন করা" -> item.pinned && !item.archived
+                "আর্কাইভ" -> item.archived
+                else -> item.tag == activeFilter && !item.archived
+            }
+            val q = searchQuery.trim().lowercase()
+            val matchQuery = q.isEmpty() ||
+                item.title.lowercase().contains(q) ||
+                item.url.lowercase().contains(q) ||
+                item.note.lowercase().contains(q) ||
+                item.tag.lowercase().contains(q)
+            matchFilter && matchQuery
+        }.sortedWith(compareByDescending<LinkItem> { it.pinned })
+
+        tvCount.text = "মোট ${filtered.size}টি লিংক (${activeFilter})"
+
+        if (filtered.isEmpty()) {
+            val emptyBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundBg(cCard(), 16, cStroke())
+                setPadding(dp(20), dp(28), dp(20), dp(28))
+            }
+            emptyBox.addView(makeText("এই তালিকায় কোনো লিংক নেই", 14.5f, cSubText(), bold = true))
+            emptyBox.addView(makeText("'+ নতুন লিংক' চাপুন অথবা যেকোনো ব্রাউজার/ইউটিউব থেকে Share ➔ LinkBox দিয়ে সেভ করুন।", 12f, "#64748B").apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            })
+            listContainer.addView(emptyBox)
+            return
+        }
+
+        for (item in filtered) {
+            listContainer.addView(buildLinkCard(item), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+    }
+
+    private fun buildLinkCard(item: LinkItem): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(cCard(), 16, if (item.pinned) cAccent() else cStroke())
+            setPadding(dp(14), dp(14), dp(14), dp(12))
+        }
+
+        // Top row: Tag + Date + Pin indicator
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tagBadge = makeText(
+            (if (item.pinned) "📌 " else "") + item.tag,
+            11f,
+            cAccent(),
+            bold = true
+        ).apply {
+            background = roundBg(cSub(), 8, cStroke())
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+        }
+        topRow.addView(tagBadge)
+        topRow.addView(makeText("  ${item.createdAt}", 11f, "#64748B"), LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(topRow)
+
+        card.addView(makeText(item.title, 15.5f, cText(), bold = true).apply {
+            setPadding(0, dp(8), 0, dp(2))
+        })
+        card.addView(makeText(item.url, 11.5f, cUrl()).apply {
+            maxLines = 2
+        })
+        if (item.note.isNotEmpty()) {
+            card.addView(makeText("📝 ${item.note}", 12f, cBody()).apply {
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+
+        // Action row
+        val actScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val actRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        actRow.addView(cardBtn("খুলুন", "#0284C7", "#FFFFFF") {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
+            } catch (_: Exception) {
+                Toast.makeText(this, "লিংক খোলা যায়নি", Toast.LENGTH_SHORT).show()
+            }
+        })
+        actRow.addView(cardBtn("কপি", cChipBg(), cChipTxt()) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("LinkBox URL", item.url))
+            Toast.makeText(this, "লিংক কপি হয়েছে", Toast.LENGTH_SHORT).show()
+        })
+        actRow.addView(cardBtn(if (item.pinned) "আনপিন" else "পিন", cChipBg(), cPinTxt()) {
+            LinkStore.updateLink(this, item.copy(pinned = !item.pinned))
+            renderList()
+        })
+        actRow.addView(cardBtn(if (item.archived) "ফিরিয়ে আনুন" else "পড়া শেষ", cChipBg(), cGreenTxt()) {
+            LinkStore.updateLink(this, item.copy(archived = !item.archived))
+            renderList()
+        })
+        actRow.addView(cardBtn("এডিট", cChipBg(), cSubText()) {
+            showAddOrEditDialog(item)
+        })
+        actRow.addView(cardBtn("মুছুন", cRedSoft(), cRedTxt()) {
+            AlertDialog.Builder(this)
+                .setTitle("লিংক মুছবেন?")
+                .setMessage("\"${item.title}\" তালিকা থেকে স্থায়ীভাবে মুছে যাবে।")
+                .setPositiveButton("মুছুন") { _, _ ->
+                    LinkStore.deleteLink(this, item.id)
+                    renderList()
+                }
+                .setNegativeButton("না", null)
+                .show()
+        })
+
+        actScroll.addView(actRow)
+        card.addView(actScroll)
+        return card
+    }
+
+    private fun showAddOrEditDialog(existing: LinkItem?) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(8))
+        }
+        val etTitle = EditText(this).apply {
+            hint = "টাইটেল (ফাঁকা রাখলে অটো নেবে)"
+            setText(existing?.title ?: "")
+        }
+        val etUrl = EditText(this).apply {
+            hint = "https://..."
+            setText(existing?.url ?: "")
+        }
+        val etNote = EditText(this).apply {
+            hint = "ছোট নোট (ঐচ্ছিক)"
+            setText(existing?.note ?: "")
+        }
+
+        var chosenTag = existing?.tag ?: LinkStore.DEFAULT_TAGS[0]
+        val tagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val tButtons = ArrayList<Button>()
+        fun refreshTagBtns() {
+            tButtons.forEach { b ->
+                val act = b.text.toString() == chosenTag
+                b.setTextColor(Color.parseColor(if (act) "#FFFFFF" else "#64748B"))
+                b.setBackgroundColor(Color.parseColor(if (act) "#0284C7" else "#1E293B"))
+            }
+        }
+        for (t in LinkStore.DEFAULT_TAGS) {
+            val b = Button(this).apply {
+                text = t
+                textSize = 11f
+                isAllCaps = false
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                setOnClickListener {
+                    chosenTag = t
+                    refreshTagBtns()
+                }
+            }
+            tButtons.add(b)
+            tagRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(5) })
+        }
+        refreshTagBtns()
+
+        val tagScroll = HorizontalScrollView(this).apply { addView(tagRow) }
+        box.addView(etUrl)
+        box.addView(etTitle)
+        box.addView(etNote)
+        box.addView(tagScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "নতুন লিংক সেভ করুন" else "লিংক এডিট করুন")
+            .setView(box)
+            .setPositiveButton("সেভ") { _, _ ->
+                val url = etUrl.text.toString().trim()
+                if (url.isEmpty()) {
+                    Toast.makeText(this, "লিংক (URL) লিখুন", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (existing == null) {
+                    LinkStore.addLink(this, etTitle.text.toString(), url, chosenTag, etNote.text.toString())
+                } else {
+                    val cleaned = LinkStore.cleanUrl(url)
+                    val t = etTitle.text.toString().trim().ifEmpty { LinkStore.guessTitle(cleaned) }
+                    LinkStore.updateLink(
+                        this,
+                        existing.copy(title = t, url = cleaned, tag = chosenTag, note = etNote.text.toString().trim())
+                    )
+                }
+                renderList()
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun showSecurityDialog() {
+        val lockOn = LinkStore.isLockEnabled(this)
+        val bioOn = LinkStore.isBiometricEnabled(this)
+        val bioStatus = if (canUseBiometric()) (if (bioOn) "চালু" else "বন্ধ") else "ফোনে ফিঙ্গারপ্রিন্ট সেট নেই"
+
+        val options = arrayOf(
+            if (lockOn) "🔓 অ্যাপ লক বন্ধ করুন" else "🔒 পিন ও অ্যাপ লক চালু করুন",
+            "🔑 পিন কোড সেট / পরিবর্তন করুন",
+            "👆 ফিঙ্গারপ্রিন্ট আনলক: $bioStatus",
+            "📤 সব লিংক ব্যাকআপ (ক্লিপবোর্ডে কপি)",
+            "📥 ব্যাকআপ থেকে রিস্টোর (পেস্ট)",
+            "🗑 আর্কাইভ করা সব লিংক মুছুন"
         )
 
-        tvWatt.text = String.format(Locale.US, "পাওয়ার: %.1f W  •  ভোল্টেজ: %.2f V", snap.watts, snap.voltMv / 1000f)
-
-        val targetLimit = if (BatteryStore.isChargeAlarmOn(this)) BatteryStore.getChargeLimit(this) else 100
-        tvEta.text = "⏳ " + BatteryStore.formatEta(this, snap, smoothModeMa, targetLimit)
-
-        val badgeText: String
-        val badgeColor: String
-        when {
-            snap.status == BatteryManager.BATTERY_STATUS_FULL -> {
-                badgeText = "ব্যাটারি ফুল (১০০%)"
-                badgeColor = "#10B981"
-            }
-            snap.isCharging && snap.ma >= 2000 -> {
-                badgeText = "সুপার ফাস্ট চার্জিং"
-                badgeColor = "#10B981"
-            }
-            snap.isCharging && snap.ma >= 1000 -> {
-                badgeText = "ভালো ফাস্ট চার্জিং"
-                badgeColor = "#059669"
-            }
-            snap.isCharging && snap.ma > 0 -> {
-                badgeText = "ধীর চার্জিং (কেবল/অ্যাডাপ্টার দুর্বল হতে পারে)"
-                badgeColor = "#D97706"
-            }
-            snap.isCharging -> {
-                badgeText = "চার্জার লাগানো আছে (হিসাব চলছে...)"
-                badgeColor = "#64748B"
-            }
-            else -> {
-                badgeText = "ডিসচার্জিং (ব্যাটারি খরচ হচ্ছে)"
-                badgeColor = "#DC2626"
-            }
-        }
-        tvQualityBadge.text = badgeText
-        tvQualityBadge.background = roundBg(badgeColor, 12)
-
-        val avgSign = if (avgSessionMa > 0) "+" else ""
-        val minTxt = if (minChargeMa == Int.MAX_VALUE) "—" else "+$minChargeMa mA"
-        tvPeakAvg.text = "গড়: $avgSign$avgSessionMa mA  |  সর্বোচ্চ: +$peakChargeMa mA  |  সর্বনিম্ন: $minTxt"
-
-        tvLevel.text = "${snap.pct}%"
-        tvTemp.text = String.format(Locale.US, "%.1f °C", snap.tempC)
-        tvTemp.setTextColor(Color.parseColor(if (snap.tempC >= 42f) "#F87171" else if (snap.tempC >= 38f) "#FBBF24" else "#34D399"))
-        tvVolt.text = "${snap.voltMv} mV"
-
-        tvPlug.text = when (snap.plugged) {
-            BatteryManager.BATTERY_PLUGGED_AC -> "AC চার্জার"
-            BatteryManager.BATTERY_PLUGGED_USB -> "USB (PC)"
-            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "ওয়্যারলেস"
-            else -> "চার্জার খোলা"
-        }
-
-        if (!snap.isCharging) {
-            if (disStartPct < 0) {
-                disStartPct = snap.pct
-                disStartTime = System.currentTimeMillis()
-            }
-            val elapsedHr = (System.currentTimeMillis() - disStartTime) / 3_600_000f
-            val dropped = disStartPct - snap.pct
-            if (dropped >= 1 && elapsedHr > 0.01f) {
-                tvDrainRate.text = String.format(Locale.US, "%.1f%%/ঘণ্টা", dropped / elapsedHr)
-            } else {
-                val design = BatteryStore.getDesignMah(this).toFloat()
-                val estPctHr = (abs(smoothModeMa) / design) * 100f
-                tvDrainRate.text = if (estPctHr > 0.1f) String.format(Locale.US, "~%.1f%%/ঘণ্টা", estPctHr) else "হিসাব হচ্ছে..."
-            }
-        } else {
-            disStartPct = -1
-            tvDrainRate.text = "চার্জ হচ্ছে"
-        }
-
-        val designMah = BatteryStore.getDesignMah(this)
-        if (snap.chargeCounterMah > 100f && snap.pct >= 10) {
-            val estFull = (snap.chargeCounterMah / (snap.pct / 100f)).toInt()
-            val healthPct = ((estFull * 100f) / designMah).toInt().coerceIn(20, 105)
-            tvCapacityHealth.text = "~$estFull / $designMah mAh ($healthPct%)"
-        } else {
-            tvCapacityHealth.text = "ডিজাইন: $designMah mAh (ট্যাপ করে সেট)"
-        }
-
-        tvHealthStatus.text = when (snap.healthInt) {
-            BatteryManager.BATTERY_HEALTH_GOOD -> "ভালো (Good)"
-            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "অতিরিক্ত গরম!"
-            BatteryManager.BATTERY_HEALTH_DEAD -> "দুর্বল/নষ্ট"
-            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "ওভার ভোল্টেজ"
-            else -> "স্বাভাবিক"
-        }
-
-        if (benchRunning) {
-            if (!snap.isCharging) {
-                benchRunning = false
-                btnBenchmark.isEnabled = true
-                btnBenchmark.text = "▶ ১২ সেকেন্ড কেবল টেস্ট শুরু করুন"
-                tvBenchStatus.text = "চার্জার খুলে গেছে! টেস্ট বাতিল হয়েছে।"
-            } else {
-                benchMaSamples.add(snap.ma)
-                benchWattSamples.add(snap.watts)
-                benchVoltSamples.add(snap.voltMv)
-                benchSecLeft--
-                tvBenchStatus.text = "টেস্ট চলছে... ${benchSecLeft} সেকেন্ড বাকি (${snap.ma} mA)"
-                if (benchSecLeft <= 0) {
-                    finishBenchmark()
+        AlertDialog.Builder(this)
+            .setTitle("সিকিউরিটি ও ডেটা ম্যানেজমেন্ট")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        if (lockOn) {
+                            LinkStore.setLockEnabled(this, false)
+                            updateLockStatusButton()
+                            Toast.makeText(this, "অ্যাপ লক বন্ধ করা হয়েছে", Toast.LENGTH_SHORT).show()
+                        } else {
+                            if (LinkStore.hasPin(this)) {
+                                LinkStore.setLockEnabled(this, true)
+                                updateLockStatusButton()
+                                Toast.makeText(this, "অ্যাপ লক চালু হয়েছে", Toast.LENGTH_SHORT).show()
+                            } else {
+                                showSetPinDialog(enableAfter = true)
+                            }
+                        }
+                    }
+                    1 -> showSetPinDialog(enableAfter = false)
+                    2 -> {
+                        val next = !LinkStore.isBiometricEnabled(this)
+                        LinkStore.setBiometricEnabled(this, next)
+                        Toast.makeText(
+                            this,
+                            if (next) "ফিঙ্গারপ্রিন্ট আনলক চালু হয়েছে" else "ফিঙ্গারপ্রিন্ট আনলক বন্ধ করা হয়েছে",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("LinkBox Backup", LinkStore.exportJson(this)))
+                        Toast.makeText(this, "সব লিংক ক্লিপবোর্ডে কপি হয়েছে", Toast.LENGTH_SHORT).show()
+                    }
+                    4 -> showImportDialog()
+                    5 -> {
+                        val count = LinkStore.deleteArchived(this)
+                        renderList()
+                        Toast.makeText(this, "${count}টি আর্কাইভ করা লিংক মুছে ফেলা হয়েছে", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
-        }
+            .show()
     }
 
-    private fun startBenchmark() {
-        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val snap = intent?.let { BatteryStore.readSnapshot(this, it) }
-        if (snap == null || !snap.isCharging) {
-            Toast.makeText(this, "কেবল টেস্ট করতে আগে চার্জার লাগান", Toast.LENGTH_SHORT).show()
-            return
-        }
-        benchRunning = true
-        benchSecLeft = 12
-        benchMaSamples.clear()
-        benchWattSamples.clear()
-        benchVoltSamples.clear()
-        btnBenchmark.isEnabled = false
-        btnBenchmark.text = "টেস্ট চলছে..."
-        tvBenchStatus.text = "তথ্য সংগ্রহ করা হচ্ছে... ১২ সেকেন্ড অপেক্ষা করুন"
-    }
-
-    private fun finishBenchmark() {
-        benchRunning = false
-        btnBenchmark.isEnabled = true
-        btnBenchmark.text = "▶ ১২ সেকেন্ড কেবল টেস্ট শুরু করুন"
-
-        val avgMa = if (benchMaSamples.isNotEmpty()) benchMaSamples.average().toInt() else 0
-        val peakMa = benchMaSamples.maxOrNull() ?: 0
-        val avgW = if (benchWattSamples.isNotEmpty()) benchWattSamples.average().toFloat() else 0f
-        val maxV = benchVoltSamples.maxOrNull() ?: 0
-        val minV = benchVoltSamples.minOrNull() ?: 0
-        val voltDrop = (maxV - minV).coerceAtLeast(0)
-
-        val rating = when {
-            avgMa >= 2000 && voltDrop < 180 -> "চমৎকার (Super Fast)"
-            avgMa >= 1200 -> "ভালো (Fast)"
-            avgMa >= 650 -> "সাধারণ (Normal)"
-            else -> "দুর্বল কেবল/অ্যাডাপ্টার"
-        }
-
-        BatteryStore.saveBenchmark(this, avgMa, peakMa, avgW, voltDrop, rating)
-        tvBenchStatus.text = String.format(Locale.US, "ফলাফল: +%d mA গড় • %.1f W • %s", avgMa, avgW, rating)
-        renderBenchmarks()
-    }
-
-    private fun renderBenchmarks() {
-        benchListContainer.removeAllViews()
-        val items = BatteryStore.getBenchmarks(this)
-        if (items.isEmpty()) {
-            benchListContainer.addView(makeText("এখনো কোনো কেবল টেস্ট করা হয়নি।", 12f, "#64748B"))
-            return
-        }
-        for (obj in items) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundBg("#0B1320", 12, "#1E293B")
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-            }
-            val top = "${obj.optString("rating")}  •  +${obj.optInt("avgMa")} mA (${obj.optString("watts")}W)"
-            val sub = "${obj.optString("time")}  |  পিক: +${obj.optInt("peakMa")} mA  |  ভোল্ট ড্রপ: ${obj.optInt("voltDrop")} mV"
-            row.addView(makeText(top, 12.5f, "#34D399", bold = true))
-            row.addView(makeText(sub, 11f, "#94A3B8"))
-            benchListContainer.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        }
-    }
-
-    private fun renderSessions() {
-        sessionListContainer.removeAllViews()
-        val items = BatteryStore.getSessions(this)
-        if (items.isEmpty()) {
-            sessionListContainer.addView(makeText("চার্জ শেষে সেশনের ইতিহাস এখানে জমা হবে।", 12f, "#64748B"))
-            return
-        }
-        for (obj in items.take(8)) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundBg("#0B1320", 12, "#1E293B")
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-            }
-            val top = "${obj.optInt("startPct")}% ➔ ${obj.optInt("endPct")}%  (${obj.optInt("durMin")} মি.)"
-            val sub = "${obj.optString("time")}  |  গড়: +${obj.optInt("avgMa")} mA  |  সর্বোচ্চ: +${obj.optInt("peakMa")} mA"
-            row.addView(makeText(top, 12.5f, "#F8FAFC", bold = true))
-            row.addView(makeText(sub, 11f, "#94A3B8"))
-            sessionListContainer.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        }
-    }
-
-    private fun showDesignMahDialog() {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(BatteryStore.getDesignMah(this@MainActivity).toString())
-            setTextColor(Color.parseColor("#F8FAFC"))
+    private fun showSetPinDialog(enableAfter: Boolean) {
+        val et = EditText(this).apply {
+            hint = "৪ থেকে ৮ সংখ্যার পিন দিন"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         }
         AlertDialog.Builder(this)
-            .setTitle("ব্যাটারির আসল ক্যাপাসিটি (mAh)")
-            .setMessage("আপনার ফোনের অফিশিয়াল ব্যাটারি সাইজ লিখুন (যেমন 5000):")
-            .setView(input)
+            .setTitle("নতুন পিন সেট করুন")
+            .setView(et)
             .setPositiveButton("সেভ") { _, _ ->
-                val v = input.text.toString().toIntOrNull()
-                if (v != null && v in 1000..15000) {
-                    BatteryStore.setDesignMah(this, v)
-                    readAndUpdate()
+                val pin = et.text.toString().trim()
+                if (pin.length < 4) {
+                    Toast.makeText(this, "কমপক্ষে ৪ সংখ্যার পিন দিন", Toast.LENGTH_SHORT).show()
+                } else {
+                    LinkStore.setPin(this, pin)
+                    if (enableAfter) LinkStore.setLockEnabled(this, true)
+                    updateLockStatusButton()
+                    Toast.makeText(this, "পিন সেভ হয়েছে", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("বাতিল", null)
             .show()
     }
 
-    private fun refreshControlStyles() {
-        val cOn = BatteryStore.isChargeAlarmOn(this)
-        btnChargeAlarmToggle.text = if (cOn) "চার্জ অ্যালার্ম: চালু" else "চার্জ অ্যালার্ম: বন্ধ"
-        btnChargeAlarmToggle.background = roundBg(if (cOn) "#059669" else "#1E293B", 12)
-
-        val curLimit = BatteryStore.getChargeLimit(this)
-        val limits = listOf(80, 85, 90, 95, 100)
-        limitButtons.forEachIndexed { idx, btn ->
-            val active = limits[idx] == curLimit
-            btn.background = roundBg(if (active) "#0284C7" else "#0B1320", 10, if (active) "#38BDF8" else "#24324A")
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
+    private fun showImportDialog() {
+        val et = EditText(this).apply {
+            hint = "এখানে ব্যাকআপ JSON পেস্ট করুন"
         }
-
-        val tOn = BatteryStore.isTempAlarmOn(this)
-        btnTempAlarmToggle.text = if (tOn) "হিট অ্যালার্ম: চালু" else "হিট অ্যালার্ম: বন্ধ"
-        btnTempAlarmToggle.background = roundBg(if (tOn) "#D97706" else "#1E293B", 12)
-
-        val curTemp = BatteryStore.getTempLimit(this)
-        val temps = listOf(40, 42, 43, 45)
-        tempButtons.forEachIndexed { idx, btn ->
-            val active = temps[idx] == curTemp
-            btn.background = roundBg(if (active) "#DC2626" else "#0B1320", 10, if (active) "#F87171" else "#24324A")
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
-        }
-
-        val lOn = BatteryStore.isLiveNotifOn(this)
-        btnLiveNotifToggle.text = if (lOn) "নোটিফিকেশন মনিটর: চালু" else "নোটিফিকেশন মনিটর: বন্ধ"
-        btnLiveNotifToggle.background = roundBg(if (lOn) "#059669" else "#1E293B", 12)
-
-        val autoStop = BatteryStore.isAutoStopOnUnplug(this)
-        btnAutoStopUnplug.text = if (autoStop) "চার্জার খুললে অটো বন্ধ: হ্যাঁ" else "চার্জার খুললে অটো বন্ধ: না"
-        btnAutoStopUnplug.background = roundBg(if (autoStop) "#1E3A5F" else "#0B1320", 10, "#24324A")
+        AlertDialog.Builder(this)
+            .setTitle("ব্যাকআপ রিস্টোর")
+            .setView(et)
+            .setPositiveButton("রিস্টোর") { _, _ ->
+                try {
+                    val added = LinkStore.importJson(this, et.text.toString())
+                    renderList()
+                    Toast.makeText(this, "${added}টি নতুন লিংক যোগ হয়েছে", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                    Toast.makeText(this, "সঠিক ব্যাকআপ JSON নয়", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
     }
 
     private fun buildUi() {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B1320"))
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(28), dp(16), dp(28))
+        val frame = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(cPage()))
         }
 
-        val head = LinearLayout(this).apply {
+        // Main App Container
+        mainContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(26), dp(16), dp(12))
+        }
+
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        head.addView(makeText("⚡ ChargeMeter", 22f, "#F8FAFC", bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        val btnResetPeak = smallBtn("রিসেট", "#162032", "#94A3B8") {
-            peakChargeMa = 0
-            minChargeMa = Int.MAX_VALUE
-            sumMa = 0L
-            sampleCount = 0
-            historyMa.clear()
-            recentChargeWindow.clear()
-            recentDischargeWindow.clear()
-            readAndUpdate()
+        header.addView(makeText("🔗 LinkBox", 22f, cText(), bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        val btnTheme = Button(this).apply {
+            text = if (isLightTheme) "🌙" else "☀️"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.parseColor(cText()))
+            background = roundBg(cCard(), 10, cStroke())
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            setOnClickListener { toggleTheme() }
         }
-        head.addView(btnResetPeak)
-        root.addView(head)
-        root.addView(makeText("রিয়েল-টাইম চার্জিং, ETA, কেবল টেস্ট ও ব্যাটারি হেলথ", 12f, "#94A3B8").apply {
-            setPadding(0, dp(4), 0, dp(12))
-        })
-
-        btnStopAlarmBanner = Button(this).apply {
-            text = "🔔 অ্যালার্ম বাজছে — বন্ধ করতে ট্যাপ করুন"
-            textSize = 13.5f
+        header.addView(btnTheme, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        btnLockStatus = Button(this).apply {
+            textSize = 11.5f
             isAllCaps = false
             setTextColor(Color.WHITE)
-            background = roundBg("#DC2626", 14)
-            visibility = View.GONE
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener { showSecurityDialog() }
+        }
+        val btnAdd = Button(this).apply {
+            text = "+ নতুন"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundBg("#0284C7", 10)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setOnClickListener { showAddOrEditDialog(null) }
+        }
+        header.addView(btnLockStatus, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        header.addView(btnAdd)
+        mainContainer.addView(header)
+        updateLockStatusButton()
+
+        // Search
+        etSearch = EditText(this).apply {
+            hint = "🔍 টাইটেল, লিংক বা নোট খুঁজুন..."
+            textSize = 13.5f
+            setTextColor(Color.parseColor(cText()))
+            setHintTextColor(Color.parseColor("#64748B"))
+            background = roundBg(cCard(), 12, cStroke())
             setPadding(dp(12), dp(10), dp(12), dp(10))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    searchQuery = s?.toString() ?: ""
+                    renderList()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        mainContainer.addView(etSearch, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(10) })
+
+        // Filter chips
+        val filterScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        filterScroll.addView(filterRow)
+        mainContainer.addView(filterScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        renderFilters()
+
+        tvCount = makeText("মোট ০টি লিংক", 12f, cSubText()).apply {
+            setPadding(0, 0, 0, dp(8))
+        }
+        mainContainer.addView(tvCount)
+
+        val scroll = ScrollView(this)
+        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(listContainer)
+        mainContainer.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // Lock Overlay Screen
+        lockOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor(cPage()))
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+            visibility = View.GONE
+        }
+        lockOverlay.addView(makeText("🔒 LinkBox লক করা আছে", 20f, cText(), bold = true))
+        lockOverlay.addView(makeText("প্রবেশ করতে পিন দিন অথবা ফিঙ্গারপ্রিন্ট ব্যবহার করুন", 12.5f, cSubText()).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(18))
+        })
+
+        etPinInput = EditText(this).apply {
+            hint = "পিন লিখুন"
+            gravity = Gravity.CENTER
+            textSize = 18f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setTextColor(Color.parseColor(cText()))
+            setHintTextColor(Color.parseColor("#64748B"))
+            background = roundBg(cCard(), 14, cStroke())
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        lockOverlay.addView(etPinInput, LinearLayout.LayoutParams(dp(220), -2).apply { bottomMargin = dp(12) })
+
+        val btnUnlock = Button(this).apply {
+            text = "আনলক করুন"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundBg("#0284C7", 12)
             setOnClickListener {
-                startService(Intent(this@MainActivity, ChargeMonitorService::class.java).apply {
-                    action = ChargeMonitorService.ACTION_STOP_ALARM
-                })
-                visibility = View.GONE
+                val p = etPinInput.text.toString().trim()
+                if (LinkStore.verifyPin(this@MainActivity, p)) {
+                    isUnlocked = true
+                    updateLockVisibility()
+                } else {
+                    Toast.makeText(this@MainActivity, "ভুল পিন!", Toast.LENGTH_SHORT).show()
+                }
             }
         }
-        root.addView(btnStopAlarmBanner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        lockOverlay.addView(btnUnlock, LinearLayout.LayoutParams(dp(220), -2).apply { bottomMargin = dp(10) })
 
-        val meterCard = cardLayout()
-        meterCard.gravity = Gravity.CENTER_HORIZONTAL
-        tvBigMa = makeText("0 mA", 40f, "#34D399", bold = true)
-        tvWatt = makeText("পাওয়ার: 0.0 W  •  ভোল্টেজ: 0.00 V", 13f, "#94A3B8").apply {
-            setPadding(0, dp(4), 0, dp(4))
+        btnUseFingerprint = Button(this).apply {
+            text = "👆 ফিঙ্গারপ্রিন্ট দিয়ে খুলুন"
+            isAllCaps = false
+            setTextColor(Color.parseColor(cAccent()))
+            background = roundBg(cCard(), 12, cAccent())
+            setOnClickListener { promptFingerprint() }
         }
-        tvEta = makeText("⏳ হিসাব হচ্ছে...", 12.5f, "#38BDF8", bold = true).apply {
-            setPadding(0, 0, 0, dp(10))
-        }
-        tvQualityBadge = makeText("হিসাব চলছে...", 12f, "#FFFFFF", bold = true).apply {
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            background = roundBg("#334155", 12)
-        }
-        meterCard.addView(tvBigMa)
-        meterCard.addView(tvWatt)
-        meterCard.addView(tvEta)
-        meterCard.addView(tvQualityBadge)
+        lockOverlay.addView(btnUseFingerprint, LinearLayout.LayoutParams(dp(220), -2))
 
-        graphView = SparkGraphView(this)
-        meterCard.addView(graphView, LinearLayout.LayoutParams(-1, dp(100)).apply { topMargin = dp(14) })
-
-        tvPeakAvg = makeText("গড়: —  |  সর্বোচ্চ: —  |  সর্বনিম্ন: —", 11.5f, "#94A3B8").apply {
-            setPadding(0, dp(10), 0, 0)
-        }
-        meterCard.addView(tvPeakAvg)
-        root.addView(meterCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
-
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tvLevel = makeText("0%", 19f, "#F8FAFC", bold = true)
-        tvTemp = makeText("0.0 °C", 19f, "#34D399", bold = true)
-        row1.addView(statBox("ব্যাটারি চার্জ", tvLevel), weightLp(1f, right = 8))
-        row1.addView(statBox("তাপমাত্রা", tvTemp), weightLp(1f))
-        root.addView(row1, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tvPlug = makeText("—", 15.5f, "#60A5FA", bold = true)
-        tvVolt = makeText("0 mV", 15.5f, "#FBBF24", bold = true)
-        row2.addView(statBox("পাওয়ার সোর্স", tvPlug), weightLp(1f, right = 8))
-        row2.addView(statBox("ভোল্টেজ", tvVolt), weightLp(1f))
-        root.addView(row2, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-
-        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tvDrainRate = makeText("—", 14.5f, "#FB923C", bold = true)
-        tvHealthStatus = makeText("ভালো", 14.5f, "#34D399", bold = true)
-        row3.addView(statBox("ডিসচার্জ রেট", tvDrainRate), weightLp(1f, right = 8))
-        row3.addView(statBox("স্ট্যাটাস", tvHealthStatus), weightLp(1f))
-        root.addView(row3, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-
-        tvCapacityHealth = makeText("—", 15f, "#34D399", bold = true)
-        val capBox = statBox("আনুমানিক ক্যাপাসিটি ও হেলথ (ট্যাপ করে এডিট)", tvCapacityHealth)
-        capBox.setOnClickListener { showDesignMahDialog() }
-        root.addView(capBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
-
-        val alarmCard = cardLayout()
-        alarmCard.addView(makeText("🔔 অ্যালার্ম ও লাইভ নোটিফিকেশন", 15f, "#F8FAFC", bold = true))
-
-        btnChargeAlarmToggle = fullBtn("চার্জ অ্যালার্ম: বন্ধ") {
-            ensureNotifPermission()
-            BatteryStore.setChargeAlarmOn(this, !BatteryStore.isChargeAlarmOn(this))
-            refreshControlStyles()
-            ChargeMonitorService.sync(this)
-        }
-        alarmCard.addView(btnChargeAlarmToggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-
-        val limitRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        limitButtons = listOf(80, 85, 90, 95, 100).mapIndexed { idx, v ->
-            val b = chipBtn("$v%") {
-                BatteryStore.setChargeLimit(this, v)
-                refreshControlStyles()
-                readAndUpdate()
-            }
-            limitRow.addView(b, weightLp(1f, right = if (idx < 4) 6 else 0))
-            b
-        }
-        alarmCard.addView(limitRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-
-        btnTempAlarmToggle = fullBtn("হিট অ্যালার্ম: বন্ধ") {
-            ensureNotifPermission()
-            BatteryStore.setTempAlarmOn(this, !BatteryStore.isTempAlarmOn(this))
-            refreshControlStyles()
-            ChargeMonitorService.sync(this)
-        }
-        alarmCard.addView(btnTempAlarmToggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-
-        val tempRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tempButtons = listOf(40, 42, 43, 45).mapIndexed { idx, v ->
-            val b = chipBtn("${v}°C") {
-                BatteryStore.setTempLimit(this, v)
-                refreshControlStyles()
-            }
-            tempRow.addView(b, weightLp(1f, right = if (idx < 3) 6 else 0))
-            b
-        }
-        alarmCard.addView(tempRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-
-        btnLiveNotifToggle = fullBtn("নোটিফিকেশন মনিটর: বন্ধ") {
-            ensureNotifPermission()
-            BatteryStore.setLiveNotifOn(this, !BatteryStore.isLiveNotifOn(this))
-            refreshControlStyles()
-            ChargeMonitorService.sync(this)
-        }
-        alarmCard.addView(btnLiveNotifToggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-
-        btnAutoStopUnplug = chipBtn("চার্জার খুললে অটো বন্ধ: হ্যাঁ") {
-            BatteryStore.setAutoStopOnUnplug(this, !BatteryStore.isAutoStopOnUnplug(this))
-            refreshControlStyles()
-        }
-        alarmCard.addView(btnAutoStopUnplug, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        root.addView(alarmCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
-
-        val benchCard = cardLayout()
-        val benchHead = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        benchHead.addView(makeText("🔌 কেবল ও চার্জার টেস্টার", 15f, "#F8FAFC", bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        benchHead.addView(smallBtn("মুছুন", "#1E293B", "#94A3B8") {
-            BatteryStore.clearBenchmarks(this)
-            renderBenchmarks()
-        })
-        benchCard.addView(benchHead)
-
-        btnBenchmark = fullBtn("▶ ১২ সেকেন্ড কেবল টেস্ট শুরু করুন", "#0284C7") { startBenchmark() }
-        benchCard.addView(btnBenchmark, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        tvBenchStatus = makeText("চার্জার লাগিয়ে কেবল বা অ্যাডাপ্টারের আসল মান পরীক্ষা করুন।", 12f, "#94A3B8").apply {
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        benchCard.addView(tvBenchStatus)
-        benchListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        benchCard.addView(benchListContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        root.addView(benchCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
-
-        val histCard = cardLayout()
-        val histHead = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        histHead.addView(makeText("📜 চার্জিং সেশন হিস্ট্রি", 15f, "#F8FAFC", bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        histHead.addView(smallBtn("মুছুন", "#1E293B", "#94A3B8") {
-            BatteryStore.clearSessions(this)
-            renderSessions()
-        })
-        histCard.addView(histHead)
-        sessionListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        histCard.addView(sessionListContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        root.addView(histCard, LinearLayout.LayoutParams(-1, -2))
-
-        scroll.addView(root)
-        setContentView(scroll)
+        frame.addView(mainContainer, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(lockOverlay, FrameLayout.LayoutParams(-1, -1))
+        setContentView(frame)
     }
 
-    private fun cardLayout(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = roundBg("#131E30", 20, "#24324A")
-        setPadding(dp(16), dp(16), dp(16), dp(16))
-    }
-
-    private fun statBox(label: String, valueView: TextView): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = roundBg("#131E30", 16, "#24324A")
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-        addView(makeText(label, 11.5f, "#94A3B8"))
-        addView(valueView, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
-    }
-
-    private fun fullBtn(label: String, bgHex: String = "#1E293B", onClick: () -> Unit): Button = Button(this).apply {
-        text = label
-        textSize = 13f
-        isAllCaps = false
-        setTextColor(Color.WHITE)
-        background = roundBg(bgHex, 12)
-        minHeight = 0; minimumHeight = 0
-        setPadding(dp(12), dp(10), dp(12), dp(10))
-        setOnClickListener { onClick() }
-    }
-
-    private fun chipBtn(label: String, onClick: () -> Unit): Button = Button(this).apply {
-        text = label
-        textSize = 12f
-        isAllCaps = false
-        setTextColor(Color.parseColor("#94A3B8"))
-        background = roundBg("#0B1320", 10, "#24324A")
-        minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-        setPadding(dp(6), dp(8), dp(6), dp(8))
-        setOnClickListener { onClick() }
-    }
-
-    private fun smallBtn(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button = Button(this).apply {
+    private fun cardBtn(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
         textSize = 11.5f
         isAllCaps = false
         setTextColor(Color.parseColor(textHex))
-        background = roundBg(bgHex, 10, "#24324A")
+        background = roundBg(bgHex, 8)
         minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
         setPadding(dp(10), dp(6), dp(10), dp(6))
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }
         setOnClickListener { onClick() }
     }
-
-    private fun weightLp(w: Float, right: Int = 0): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w).apply {
-            rightMargin = dp(right)
-        }
 
     private fun makeText(txt: String, size: Float, colorHex: String, bold: Boolean = false): TextView = TextView(this).apply {
         text = txt
@@ -696,54 +647,4 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
-
-    private class SparkGraphView(ctx: Context) : View(ctx) {
-        private val points = ArrayList<Float>()
-        private var charging = false
-
-        private val bgPaint = Paint().apply {
-            color = Color.parseColor("#0B1320")
-            style = Paint.Style.FILL
-        }
-        private val gridPaint = Paint().apply {
-            color = Color.parseColor("#1E293B")
-            strokeWidth = 2f
-        }
-        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-
-        fun setData(data: List<Float>, isCharging: Boolean) {
-            points.clear()
-            points.addAll(data)
-            charging = isCharging
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val w = width.toFloat()
-            val h = height.toFloat()
-            canvas.drawRoundRect(0f, 0f, w, h, 24f, 24f, bgPaint)
-            canvas.drawLine(0f, h * 0.5f, w, h * 0.5f, gridPaint)
-
-            if (points.size < 2) return
-            val vals = points.map { abs(it) }
-            val maxV = (vals.maxOrNull() ?: 100f).coerceAtLeast(300f)
-
-            linePaint.color = Color.parseColor(if (charging) "#34D399" else "#F87171")
-            val path = Path()
-            val pad = 16f
-            val stepX = (w - pad * 2) / (points.size - 1).coerceAtLeast(1)
-            for (i in vals.indices) {
-                val x = pad + i * stepX
-                val y = h - pad - ((vals[i] / maxV) * (h - pad * 2))
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            canvas.drawPath(path, linePaint)
-        }
-    }
 }
